@@ -30,12 +30,31 @@ log = logging.getLogger("Experiment")
 LEGAL_ORDERINGS = ["random", "degree_desc", "by_model", "fixed"]
 
 
-def should_remap_agents(choices: dict) -> bool:
+KNOWN_GENERATORS = {"ER", "WS"}
+
+
+NETWORK_NAME_TO_GENERATOR = {"erdos-renyi": "ER", "watts-strogatz": "WS"}
+
+
+def should_remap_agents(
+    generator: str | None, catalog: str | None, network_name: str | None = None
+) -> bool:
     # Return True only for WS experts/random_experts runs.
-    return choices.get("network") == "watts-strogatz" and choices.get("catalog") in {
-        "experts",
-        "random_experts",
-    }
+    # Keyed on the generator, not the network config name, so realizations
+    # like `watts-strogatz-01` are remapped too.
+    if generator not in KNOWN_GENERATORS:
+        raise ValueError(
+            f"Unknown or missing network generator {generator!r}; "
+            f"expected one of {sorted(KNOWN_GENERATORS)}"
+        )
+    if network_name is not None:
+        for prefix, expected in NETWORK_NAME_TO_GENERATOR.items():
+            if network_name.startswith(prefix) and generator != expected:
+                raise ValueError(
+                    f"Network config {network_name!r} uses generator {generator!r}, "
+                    f"expected {expected!r}"
+                )
+    return generator == "WS" and catalog in {"experts", "random_experts"}
 
 
 def build_node_assignment(
@@ -189,6 +208,9 @@ def main(cfg: DictConfig):
     scheduler = InferenceScheduler(cfg)
     network = Network(cfg)
 
+    # Update config with remapped network seed
+    # cfg["seed"] = network.seed # experiment config should use the original seed (not the remapped one)
+
     metrics = MetricsTracker(cfg.get("callbacks", {}).get("metrics", {}), io)
     stopper = instantiate(cfg.get("callbacks").get("stopping"), _convert_="all")
 
@@ -203,7 +225,9 @@ def main(cfg: DictConfig):
     # Because of WS initialization, we must sometimes randomize mapping between a_ids and node ids
     catalog_by_id = {int(spec["id"]): spec for spec in agent_catalog}
 
-    remap_agents = should_remap_agents(choices)
+    remap_agents = should_remap_agents(
+        network.generator, choices.get("catalog"), choices.get("network")
+    )
     node_to_a_id, a_id_to_node = build_node_assignment(
         agent_catalog=agent_catalog,
         network=network,
